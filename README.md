@@ -20,6 +20,8 @@ This project implements the Black-Scholes option pricing model in Python. It pro
 ## Usage
 [Click Here](https://varunbudati-black-sholes-model-black-scholes-streamlit-qc7aie.streamlit.app/)
 
+A JavaScript version of the same model runs in the browser at [varunbudati.com/projects/black-scholes](https://varunbudati.com/projects/black-scholes).
+
 To run it locally:
 
 ```bash
@@ -44,7 +46,7 @@ python bsm_dashboard.py
 
 2. The app will automatically calculate and display:
    - Option Prices (Call and Put)
-   - Greeks (Delta, Gamma, Vega, Theta, Rho)
+   - Greeks (Delta, Gamma, Vega, Theta, Rho). Theta is the change in value per calendar day; vega and rho are per percentage point of volatility and of the rate.
 
 3. Explore different tabs for:
    - Model Visualization

@@ -1,7 +1,7 @@
 import streamlit as st
 import numpy as np
 import pandas as pd
-from scipy.stats import norm
+from scipy.stats import norm, lognorm
 from scipy import optimize
 import plotly.graph_objs as go
 
@@ -50,31 +50,49 @@ class BlackScholesModel:
         return norm.pdf(self.d1()) / (self.S * self.sigma * np.sqrt(self.T))
 
     def vega(self):
+        """Change in value for one point of volatility (20% to 21%)."""
         return 0.01 * self.S * norm.pdf(self.d1()) * np.sqrt(self.T)
 
+    def _decay(self):
+        return -(self.S * norm.pdf(self.d1()) * self.sigma) / (2 * np.sqrt(self.T))
+
     def call_theta(self):
-        return 0.01 * (-(self.S * norm.pdf(self.d1()) * self.sigma) / (2 * np.sqrt(self.T)) 
-                       - self.r * self.K * np.exp(-self.r * self.T) * norm.cdf(self.d2()))
+        """Change in value over one calendar day."""
+        annual = self._decay() - self.r * self.K * np.exp(-self.r * self.T) * norm.cdf(self.d2())
+        return annual / DAYS_PER_YEAR
 
     def put_theta(self):
-        return 0.01 * (-(self.S * norm.pdf(self.d1()) * self.sigma) / (2 * np.sqrt(self.T)) 
-                       + self.r * self.K * np.exp(-self.r * self.T) * norm.cdf(-self.d2()))
+        """Change in value over one calendar day."""
+        annual = self._decay() + self.r * self.K * np.exp(-self.r * self.T) * norm.cdf(-self.d2())
+        return annual / DAYS_PER_YEAR
 
     def call_rho(self):
+        """Change in value for one point of the rate."""
         return 0.01 * self.K * self.T * np.exp(-self.r * self.T) * norm.cdf(self.d2())
 
     def put_rho(self):
+        """Change in value for one point of the rate."""
         return -0.01 * self.K * self.T * np.exp(-self.r * self.T) * norm.cdf(-self.d2())
 
-    def implied_volatility(self, option_type, market_price, tol=1e-5, max_iterations=100):
+    def implied_volatility(self, option_type, market_price, tol=1e-10, max_iterations=200):
+        """Volatility that reproduces market_price, searched between 0.01% and 500%.
+
+        Value rises with volatility, so a bracketing solver always converges when
+        a solution exists; Newton's method from 20% could wander negative.
+        Raises ValueError when the price is outside the no-arbitrage bounds.
+        """
         def objective(sigma):
             self.sigma = sigma
             if option_type == 'C':
                 return self.call_price() - market_price
-            else:
-                return self.put_price() - market_price
+            return self.put_price() - market_price
 
-        return optimize.newton(objective, x0=0.2, tol=tol, maxiter=max_iterations)
+        return optimize.brentq(objective, 1e-4, 5.0, xtol=tol, maxiter=max_iterations)
+
+
+def terminal_distribution(S, T, r, sigma):
+    """Risk-neutral distribution of the stock price at maturity (lognormal)."""
+    return lognorm(s=sigma * np.sqrt(T), scale=S * np.exp((r - sigma ** 2 / 2) * T))
 
 
 # Streamlit app
@@ -96,7 +114,7 @@ def main():
             gap: 10px;
             z-index: 1000;
         }
-        ..contact-btn {
+        .contact-btn {
             display: inline-flex;
             align-items: center;
             justify-content: center;
@@ -130,8 +148,8 @@ def main():
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/></svg>
                 GitHub
             </a>
-            <a href="https://varunbudati.github.io/" target="_blank" class="contact-btn">
-                <svg xmlns="https://varunbudati.github.io/assets/images/logo.ico" viewBox="0 0 24 24"><path d="M21 13v10h-21v-19h12v2h-10v15h17v-8h2zm3-12h-10.988l4.035 4-6.977 7.07 2.828 2.828 6.977-7.07 4.125 4.172v-11z"/></svg>
+            <a href="https://varunbudati.com/" target="_blank" class="contact-btn">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13v10h-21v-19h12v2h-10v15h17v-8h2zm3-12h-10.988l4.035 4-6.977 7.07 2.828 2.828 6.977-7.07 4.125 4.172v-11z"/></svg>
                 Portfolio
             </a>
             <a href="https://www.linkedin.com/in/varun-budati/" target="_blank" class="contact-btn">
@@ -157,7 +175,7 @@ def main():
         risk_free_rate = st.number_input("Risk-free Rate (%)", value=5.0, min_value=0.0, max_value=100.0, step=0.1)
     
     with col3:
-        volatility = st.number_input("Volatility (%)", value=8.0, min_value=0.0, max_value=100.0, step=0.1)
+        volatility = st.number_input("Volatility (%)", value=8.0, min_value=0.1, max_value=100.0, step=0.1)
 
     # Convert inputs
     maturity_time = maturity_time / 365.0
@@ -180,14 +198,19 @@ def main():
         # Greeks
         st.subheader("Greeks")
         col1, col2, col3, col4 = st.columns(4)
-        col1.metric("Call Delta", f"{bsm.call_delta():.4f}")
-        col1.metric("Put Delta", f"{bsm.put_delta():.4f}")
-        col2.metric("Gamma", f"{bsm.gamma():.4f}")
-        col2.metric("Vega", f"{bsm.vega():.4f}")
-        col3.metric("Call Theta", f"{bsm.call_theta():.4f}")
-        col3.metric("Put Theta", f"{bsm.put_theta():.4f}")
-        col4.metric("Call Rho", f"{bsm.call_rho():.4f}")
-        col4.metric("Put Rho", f"{bsm.put_rho():.4f}")
+        def fmt(x):
+            # A value that rounds to zero has no sign: no "-0.0000".
+            text = f"{x:.4f}"
+            return "0.0000" if text == "-0.0000" else text
+
+        col1.metric("Call Delta", fmt(bsm.call_delta()))
+        col1.metric("Put Delta", fmt(bsm.put_delta()))
+        col2.metric("Gamma", fmt(bsm.gamma()))
+        col2.metric("Vega (per vol point)", fmt(bsm.vega()))
+        col3.metric("Call Theta (per day)", fmt(bsm.call_theta()))
+        col3.metric("Put Theta (per day)", fmt(bsm.put_theta()))
+        col4.metric("Call Rho (per rate point)", fmt(bsm.call_rho()))
+        col4.metric("Put Rho (per rate point)", fmt(bsm.put_rho()))
 
     with tab2:
         st.subheader("Black-Scholes Model Visualization")
@@ -203,27 +226,50 @@ def main():
 
     with tab3:
         st.subheader("Sensitivity Analysis")
+        # One chart per parameter: stock prices and volatilities don't share an x-axis.
         volatilities = np.linspace(max(0.01, volatility * 0.5), min(1, volatility * 1.5), 50)
-        call_prices_vol = [BlackScholesModel(stock_price, strike_price, maturity_time, risk_free_rate, v).call_price() for v in volatilities]
+        vol_models = [BlackScholesModel(stock_price, strike_price, maturity_time, risk_free_rate, v) for v in volatilities]
+        days = np.linspace(1, max(2, maturity_time * DAYS_PER_YEAR * 2), 50)
+        day_models = [BlackScholesModel(stock_price, strike_price, d / DAYS_PER_YEAR, risk_free_rate, volatility) for d in days]
 
-        fig = go.Figure()
-        fig.add_trace(go.Scatter(x=stock_prices, y=call_prices, mode='lines', name='Call Price vs Stock Price'))
-        fig.add_trace(go.Scatter(x=volatilities, y=call_prices_vol, mode='lines', name='Call Price vs Volatility'))
-        fig.update_layout(title='Sensitivity Analysis', xaxis_title='Parameter Value', yaxis_title='Call Option Price')
-        st.plotly_chart(fig)
+        col1, col2 = st.columns(2)
+        with col1:
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=volatilities * 100, y=[m.call_price() for m in vol_models], mode='lines', name='Call'))
+            fig.add_trace(go.Scatter(x=volatilities * 100, y=[m.put_price() for m in vol_models], mode='lines', name='Put'))
+            fig.update_layout(title='Price vs Volatility', xaxis_title='Volatility (%)', yaxis_title='Option Price')
+            st.plotly_chart(fig)
+        with col2:
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=days, y=[m.call_price() for m in day_models], mode='lines', name='Call'))
+            fig.add_trace(go.Scatter(x=days, y=[m.put_price() for m in day_models], mode='lines', name='Put'))
+            fig.update_layout(title='Price vs Time to Maturity', xaxis_title='Days to Maturity', yaxis_title='Option Price')
+            st.plotly_chart(fig)
 
     with tab4:
         st.subheader("Probability Distribution of Stock Price at Maturity")
-        expected_price = stock_price * np.exp(risk_free_rate * maturity_time)
-        prices = np.linspace(expected_price * 0.5, expected_price * 1.5, 100)
-        pdf = norm.pdf(prices, loc=expected_price, scale=volatility * stock_price * np.sqrt(maturity_time))
-        cdf = norm.cdf(prices, loc=expected_price, scale=volatility * stock_price * np.sqrt(maturity_time))
+        # Black-Scholes makes the price at maturity lognormal: under the
+        # risk-neutral measure ln(S_T) ~ N(ln S + (r - sigma^2 / 2) T, sigma^2 T).
+        dist = terminal_distribution(stock_price, maturity_time, risk_free_rate, volatility)
+        prices = np.linspace(dist.ppf(0.001), dist.ppf(0.999), 200)
 
-        fig = go.Figure()
-        fig.add_trace(go.Scatter(x=prices, y=pdf, mode='lines', name='PDF'))
-        fig.add_trace(go.Scatter(x=prices, y=cdf, mode='lines', name='CDF'))
-        fig.update_layout(title='Probability Distribution of Stock Price at Maturity', xaxis_title='Stock Price', yaxis_title='Probability')
-        st.plotly_chart(fig)
+        col1, col2 = st.columns(2)
+        col1.metric("Chance the call finishes in the money", f"{norm.cdf(bsm.d2()):.1%}")
+        col2.metric("Chance the put finishes in the money", f"{norm.cdf(-bsm.d2()):.1%}")
+
+        col1, col2 = st.columns(2)
+        with col1:
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=prices, y=dist.pdf(prices), mode='lines', name='Density'))
+            fig.add_vline(x=strike_price, line_dash='dot', annotation_text='Strike')
+            fig.update_layout(title='Density', xaxis_title='Stock Price at Maturity', yaxis_title='Probability Density')
+            st.plotly_chart(fig)
+        with col2:
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=prices, y=dist.cdf(prices), mode='lines', name='Cumulative'))
+            fig.add_vline(x=strike_price, line_dash='dot', annotation_text='Strike')
+            fig.update_layout(title='Cumulative Probability', xaxis_title='Stock Price at Maturity', yaxis_title='P(price at maturity <= x)')
+            st.plotly_chart(fig)
 
 
 if __name__ == "__main__":

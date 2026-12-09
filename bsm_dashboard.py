@@ -5,9 +5,11 @@ import plotly.graph_objs as go
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
-from scipy.stats import norm
+from scipy.stats import norm, lognorm
 from scipy import optimize
 import dash_bootstrap_components as dbc
+from dash.exceptions import PreventUpdate
+from plotly.subplots import make_subplots
 
 
 
@@ -57,31 +59,62 @@ class BlackScholesModel:
         return norm.pdf(self.d1()) / (self.S * self.sigma * np.sqrt(self.T))
 
     def vega(self):
+        """Change in value for one point of volatility (20% to 21%)."""
         return 0.01 * self.S * norm.pdf(self.d1()) * np.sqrt(self.T)
 
+    def _decay(self):
+        return -(self.S * norm.pdf(self.d1()) * self.sigma) / (2 * np.sqrt(self.T))
+
     def call_theta(self):
-        return 0.01 * (-(self.S * norm.pdf(self.d1()) * self.sigma) / (2 * np.sqrt(self.T)) 
-                       - self.r * self.K * np.exp(-self.r * self.T) * norm.cdf(self.d2()))
+        """Change in value over one calendar day."""
+        annual = self._decay() - self.r * self.K * np.exp(-self.r * self.T) * norm.cdf(self.d2())
+        return annual / DAYS_PER_YEAR
 
     def put_theta(self):
-        return 0.01 * (-(self.S * norm.pdf(self.d1()) * self.sigma) / (2 * np.sqrt(self.T)) 
-                       + self.r * self.K * np.exp(-self.r * self.T) * norm.cdf(-self.d2()))
+        """Change in value over one calendar day."""
+        annual = self._decay() + self.r * self.K * np.exp(-self.r * self.T) * norm.cdf(-self.d2())
+        return annual / DAYS_PER_YEAR
 
     def call_rho(self):
+        """Change in value for one point of the rate."""
         return 0.01 * self.K * self.T * np.exp(-self.r * self.T) * norm.cdf(self.d2())
 
     def put_rho(self):
+        """Change in value for one point of the rate."""
         return -0.01 * self.K * self.T * np.exp(-self.r * self.T) * norm.cdf(-self.d2())
 
-    def implied_volatility(self, option_type, market_price, tol=1e-5, max_iterations=100):
+    def implied_volatility(self, option_type, market_price, tol=1e-10, max_iterations=200):
+        """Volatility that reproduces market_price, searched between 0.01% and 500%.
+
+        Value rises with volatility, so a bracketing solver always converges when
+        a solution exists; Newton's method from 20% could wander negative.
+        Raises ValueError when the price is outside the no-arbitrage bounds.
+        """
         def objective(sigma):
             self.sigma = sigma
             if option_type == 'C':
                 return self.call_price() - market_price
-            else:
-                return self.put_price() - market_price
+            return self.put_price() - market_price
 
-        return optimize.newton(objective, x0=0.2, tol=tol, maxiter=max_iterations)
+        return optimize.brentq(objective, 1e-4, 5.0, xtol=tol, maxiter=max_iterations)
+
+def read_inputs(stock_price, strike_price, maturity_time, risk_free_rate, volatility):
+    """Form values (days and percents) to model units; skip the update if any is unusable."""
+    values = (stock_price, strike_price, maturity_time, risk_free_rate, volatility)
+    if any(v is None for v in values):
+        raise PreventUpdate
+    S, K, T, r, sigma = stock_price, strike_price, maturity_time / DAYS_PER_YEAR, risk_free_rate / 100, volatility / 100
+    try:
+        BlackScholesModel.validate_inputs(S, K, T, r, sigma)
+    except ValueError:
+        raise PreventUpdate
+    return S, K, T, r, sigma
+
+
+def terminal_distribution(S, T, r, sigma):
+    """Risk-neutral distribution of the stock price at maturity (lognormal)."""
+    return lognorm(s=sigma * np.sqrt(T), scale=S * np.exp((r - sigma ** 2 / 2) * T))
+
 
 app = dash.Dash(__name__, external_stylesheets=[dbc.themes.BOOTSTRAP])
 
@@ -218,27 +251,24 @@ app.layout = create_layout()
      State('volatility', 'value')]
 )
 def update_sensitivity_graph(n_clicks, dark_mode, stock_price, strike_price, maturity_time, risk_free_rate, volatility):
-    maturity_time = maturity_time / DAYS_PER_YEAR
-    risk_free_rate = risk_free_rate / 100
-    volatility = volatility / 100
+    S, K, T, r, sigma = read_inputs(stock_price, strike_price, maturity_time, risk_free_rate, volatility)
 
-    # Generate range of values for each parameter
-    stock_prices = np.linspace(stock_price * 0.5, stock_price * 1.5, 50)
-    volatilities = np.linspace(max(0.01, volatility * 0.5), min(1, volatility * 1.5), 50)
+    # One panel per parameter: stock prices and volatilities don't share an x-axis.
+    stock_prices = np.linspace(S * 0.5, S * 1.5, 50)
+    volatilities = np.linspace(max(0.01, sigma * 0.5), min(1, sigma * 1.5), 50)
+    call_prices_stock = [BlackScholesModel(s, K, T, r, sigma).call_price() for s in stock_prices]
+    call_prices_vol = [BlackScholesModel(S, K, T, r, v).call_price() for v in volatilities]
 
-    # Calculate option prices for different stock prices and volatilities
-    call_prices_stock = [BlackScholesModel(s, strike_price, maturity_time, risk_free_rate, volatility).call_price() for s in stock_prices]
-    call_prices_vol = [BlackScholesModel(stock_price, strike_price, maturity_time, risk_free_rate, v).call_price() for v in volatilities]
-
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=stock_prices, y=call_prices_stock, mode='lines', name='Call Price vs Stock Price'))
-    fig.add_trace(go.Scatter(x=volatilities, y=call_prices_vol, mode='lines', name='Call Price vs Volatility'))
+    fig = make_subplots(rows=1, cols=2, subplot_titles=('Call Price vs Stock Price', 'Call Price vs Volatility'))
+    fig.add_trace(go.Scatter(x=stock_prices, y=call_prices_stock, mode='lines', name='vs Stock Price'), row=1, col=1)
+    fig.add_trace(go.Scatter(x=volatilities * 100, y=call_prices_vol, mode='lines', name='vs Volatility'), row=1, col=2)
+    fig.update_xaxes(title_text='Stock Price', row=1, col=1)
+    fig.update_xaxes(title_text='Volatility (%)', row=1, col=2)
+    fig.update_yaxes(title_text='Call Option Price', row=1, col=1)
 
     fig.update_layout(
         title='Sensitivity Analysis',
-        xaxis_title='Parameter Value',
-        yaxis_title='Call Option Price',
-        legend_title='Parameter',
+        showlegend=False,
         hovermode='x unified'
     )
 
@@ -260,29 +290,24 @@ def update_sensitivity_graph(n_clicks, dark_mode, stock_price, strike_price, mat
      State('volatility', 'value')]
 )
 def update_pdf_cdf_graph(n_clicks, dark_mode, stock_price, strike_price, maturity_time, risk_free_rate, volatility):
-    maturity_time = maturity_time / DAYS_PER_YEAR
-    risk_free_rate = risk_free_rate / 100
-    volatility = volatility / 100
+    S, K, T, r, sigma = read_inputs(stock_price, strike_price, maturity_time, risk_free_rate, volatility)
 
-    # Calculate expected stock price at maturity
-    expected_price = stock_price * np.exp(risk_free_rate * maturity_time)
+    # Black-Scholes makes the price at maturity lognormal: under the
+    # risk-neutral measure ln(S_T) ~ N(ln S + (r - sigma^2 / 2) T, sigma^2 T).
+    dist = terminal_distribution(S, T, r, sigma)
+    prices = np.linspace(dist.ppf(0.001), dist.ppf(0.999), 200)
 
-    # Generate range of potential stock prices
-    prices = np.linspace(expected_price * 0.5, expected_price * 1.5, 100)
-
-    # Calculate PDF and CDF
-    pdf = norm.pdf(prices, loc=expected_price, scale=volatility * stock_price * np.sqrt(maturity_time))
-    cdf = norm.cdf(prices, loc=expected_price, scale=volatility * stock_price * np.sqrt(maturity_time))
-
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=prices, y=pdf, mode='lines', name='PDF'))
-    fig.add_trace(go.Scatter(x=prices, y=cdf, mode='lines', name='CDF'))
+    # Density and cumulative probability have different scales: one panel each.
+    fig = make_subplots(rows=1, cols=2, subplot_titles=('Density', 'Cumulative Probability'))
+    fig.add_trace(go.Scatter(x=prices, y=dist.pdf(prices), mode='lines', name='Density'), row=1, col=1)
+    fig.add_trace(go.Scatter(x=prices, y=dist.cdf(prices), mode='lines', name='Cumulative'), row=1, col=2)
+    for col in (1, 2):
+        fig.add_vline(x=K, line_dash='dot', row=1, col=col)
+        fig.update_xaxes(title_text='Stock Price at Maturity', row=1, col=col)
 
     fig.update_layout(
         title='Probability Distribution of Stock Price at Maturity',
-        xaxis_title='Stock Price',
-        yaxis_title='Probability',
-        legend_title='Distribution',
+        showlegend=False,
         hovermode='x unified'
     )
 
@@ -315,10 +340,9 @@ def toggle_theme(dark_mode):
 def update_dashboard(n_clicks, slider_value, dark_mode, stock_price, strike_price, maturity_time, risk_free_rate, volatility):
     stock_price = slider_value  # Use the slider value for stock price
     
-    # Convert inputs to the correct format
-    maturity_time = maturity_time / DAYS_PER_YEAR  # Convert days to years
-    risk_free_rate = risk_free_rate / 100  # Convert percentage to decimal
-    volatility = volatility / 100  # Convert percentage to decimal
+    # Convert inputs to the correct format (days to years, percents to decimals)
+    stock_price, strike_price, maturity_time, risk_free_rate, volatility = read_inputs(
+        stock_price, strike_price, maturity_time, risk_free_rate, volatility)
     
     bsm = BlackScholesModel(stock_price, strike_price, maturity_time, risk_free_rate, volatility)
     
@@ -362,13 +386,13 @@ def update_dashboard(n_clicks, slider_value, dark_mode, stock_price, strike_pric
                 html.P(f"Call Delta: {bsm.call_delta():.4f}"),
                 html.P(f"Put Delta: {bsm.put_delta():.4f}"),
                 html.P(f"Gamma: {bsm.gamma():.4f}"),
-                html.P(f"Vega: {bsm.vega():.4f}")
+                html.P(f"Vega (per vol point): {bsm.vega():.4f}")
             ], width=6),
             dbc.Col([
-                html.P(f"Call Theta: {bsm.call_theta():.4f}"),
-                html.P(f"Put Theta: {bsm.put_theta():.4f}"),
-                html.P(f"Call Rho: {bsm.call_rho():.4f}"),
-                html.P(f"Put Rho: {bsm.put_rho():.4f}")
+                html.P(f"Call Theta (per day): {bsm.call_theta():.4f}"),
+                html.P(f"Put Theta (per day): {bsm.put_theta():.4f}"),
+                html.P(f"Call Rho (per rate point): {bsm.call_rho():.4f}"),
+                html.P(f"Put Rho (per rate point): {bsm.put_rho():.4f}")
             ], width=6)
         ])
     ])
@@ -395,16 +419,17 @@ def calculate_implied_volatility(n_clicks, stock_price, strike_price, maturity_t
     if n_clicks is None:
         return ""
     
+    if None in (stock_price, strike_price, maturity_time, risk_free_rate, market_price):
+        return "Fill in every input first."
     maturity_time = maturity_time / DAYS_PER_YEAR
     risk_free_rate = risk_free_rate / 100
     
-    bsm = BlackScholesModel(stock_price, strike_price, maturity_time, risk_free_rate, 0.2)  # Initial guess for volatility
-    
     try:
+        bsm = BlackScholesModel(stock_price, strike_price, maturity_time, risk_free_rate, 0.2)
         implied_vol = bsm.implied_volatility(option_type, market_price)
         return f"Implied Volatility: {implied_vol:.2%}"
-    except:
-        return "Could not calculate implied volatility. Please check your inputs."
+    except (ValueError, TypeError, RuntimeError):
+        return "No volatility reproduces that price. Check it is inside the option's no-arbitrage bounds."
 
 
 
