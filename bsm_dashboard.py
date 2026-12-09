@@ -410,4 +410,4 @@ def calculate_implied_volatility(n_clicks, stock_price, strike_price, maturity_t
 
 
 if __name__ == '__main__':
-    app.run_server(debug=True)
+    app.run(debug=True)

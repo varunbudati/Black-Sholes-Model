@@ -14,15 +14,25 @@ This project implements the Black-Scholes option pricing model in Python. It pro
 - Dark mode interface
 
 ## Requirements
-- Python 3.7+
-- NumPy
-- Pandas
-- Matplotlib
-- SciPy
-- pip
+- Python 3.10+
+- Streamlit, NumPy, Pandas, SciPy, Plotly (see `requirements.txt`)
 
 ## Usage
 [Click Here](https://varunbudati-black-sholes-model-black-scholes-streamlit-qc7aie.streamlit.app/)
+
+To run it locally:
+
+```bash
+pip install -r requirements.txt
+streamlit run black_scholes_streamlit.py
+```
+
+`bsm_dashboard.py` is an older Dash version of the same calculator. It needs two extra packages:
+
+```bash
+pip install dash dash-bootstrap-components
+python bsm_dashboard.py
+```
 
 ## How to Use
 1. Adjust the input parameters:
